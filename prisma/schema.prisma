@@ -1,0 +1,655 @@
+// JobPulse Enterprise Database Schema
+// PostgreSQL + Prisma ORM
+// 26 models covering jobs, applications, AI, scraping, monitoring
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ============================================================
+// ENUMS
+// ============================================================
+
+enum UserRole {
+  USER
+  PREMIUM
+  ADMIN
+}
+
+enum JobStatus {
+  ACTIVE
+  EXPIRED
+  ARCHIVED
+  REDIRECTED
+  INVALID
+}
+
+enum JobType {
+  FULL_TIME
+  PART_TIME
+  CONTRACT
+  CASUAL
+  INTERNSHIP
+  FREELANCE
+}
+
+enum ExperienceLevel {
+  ENTRY
+  MID
+  SENIOR
+  LEAD
+  EXECUTIVE
+}
+
+enum ApplicationStatus {
+  DRAFT
+  APPLIED
+  SCREENING
+  INTERVIEW
+  OFFER
+  REJECTED
+  WITHDRAWN
+}
+
+enum InterviewType {
+  PHONE
+  VIDEO
+  ONSITE
+  TECHNICAL
+  BEHAVIOURAL
+  PANEL
+}
+
+enum InterviewStatus {
+  SCHEDULED
+  COMPLETED
+  CANCELLED
+  RESCHEDULED
+}
+
+enum AIAgentType {
+  JOB_HUNTER
+  RESUME_OPTIMIZER
+  ATS_OPTIMIZER
+  COVER_LETTER
+  RECRUITER_OUTREACH
+  AUTO_APPLY
+  INTERVIEW_COACH
+  CAREER_STRATEGY
+  SALARY_INTELLIGENCE
+  JOB_VALIDATION
+}
+
+enum AIAgentStatus {
+  IDLE
+  RUNNING
+  PAUSED
+  ERROR
+  COMPLETED
+}
+
+enum OutreachStatus {
+  PENDING
+  SENT
+  OPENED
+  REPLIED
+  MEETING_BOOKED
+  NO_RESPONSE
+}
+
+enum SubscriptionPlan {
+  FREE
+  PRO
+  ENTERPRISE
+}
+
+enum SubscriptionStatus {
+  ACTIVE
+  CANCELLED
+  PAST_DUE
+  TRIALING
+}
+
+enum NotificationType {
+  JOB_MATCH
+  APPLICATION_UPDATE
+  INTERVIEW_REMINDER
+  AI_COMPLETE
+  SYSTEM
+}
+
+// ============================================================
+// CORE USER MODELS
+// ============================================================
+
+model User {
+  id            String    @id @default(cuid())
+  email         String    @unique
+  name          String?
+  avatarUrl     String?
+  role          UserRole  @default(USER)
+  supabaseId    String?   @unique
+  emailVerified Boolean   @default(false)
+  lastLoginAt   DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  deletedAt     DateTime? // soft delete
+
+  profile         Profile?
+  resumes         Resume[]
+  applications    Application[]
+  coverLetters    CoverLetter[]
+  recruiterContacts RecruiterContact[]
+  aiGenerations   AIGeneration[]
+  aiAgents        AIAgent[]
+  bookmarks       Bookmark[]
+  notes           Note[]
+  searchHistory   SearchHistory[]
+  notifications   Notification[]
+  subscription    Subscription?
+  activityLogs    ActivityLog[]
+  automationRules AutomationRule[]
+
+  @@index([email])
+  @@index([supabaseId])
+  @@index([deletedAt])
+}
+
+model Profile {
+  id          String   @id @default(cuid())
+  userId      String   @unique
+  headline    String?
+  summary     String?
+  location    String?
+  skills      String[] @default([])
+  linkedinUrl String?
+  githubUrl   String?
+  websiteUrl  String?
+  phone       String?
+  timezone    String?
+  jobAlerts   Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+// ============================================================
+// RESUME MODELS
+// ============================================================
+
+model Resume {
+  id          String   @id @default(cuid())
+  userId      String
+  name        String
+  content     String   // JSON stringified parsed content
+  fileUrl     String?
+  fileType    String?  // pdf, docx
+  version     Int      @default(1)
+  isActive    Boolean  @default(true)
+  atsScore    Float?
+  skills      String[] @default([])
+  keywords    String[] @default([])
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  user         User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  versions     ResumeVersion[]
+  atsScores    ATSScore[]
+  applications Application[]
+
+  @@index([userId])
+  @@index([isActive])
+}
+
+model ResumeVersion {
+  id        String   @id @default(cuid())
+  resumeId  String
+  version   Int
+  content   String
+  changes   String?
+  createdAt DateTime @default(now())
+
+  resume Resume @relation(fields: [resumeId], references: [id], onDelete: Cascade)
+
+  @@index([resumeId])
+}
+
+// ============================================================
+// COMPANY & JOB MODELS
+// ============================================================
+
+model Company {
+  id          String   @id @default(cuid())
+  name        String
+  website     String?
+  linkedinUrl String?
+  industry    String?
+  size        String?
+  logoUrl     String?
+  description String?
+  country     String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  jobs              Job[]
+  recruiterContacts RecruiterContact[]
+
+  @@index([name])
+}
+
+model JobSource {
+  id              String    @id @default(cuid())
+  name            String    @unique // seek, indeed, jora, linkedin, glassdoor
+  baseUrl         String
+  scrapingEnabled Boolean   @default(true)
+  lastScrapedAt   DateTime?
+  config          Json?     // scraping config (selectors, rate limits, etc.)
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  jobs        Job[]
+  scrapingLogs ScrapingLog[]
+}
+
+model Job {
+  id              String          @id @default(cuid())
+  title           String
+  companyId       String?
+  companyName     String          // denormalized for performance
+  description     String
+  location        String?
+  city            String?
+  state           String?
+  country         String          @default("AU")
+  latitude        Float?
+  longitude       Float?
+  salary          String?
+  salaryMin       Int?
+  salaryMax       Int?
+  currency        String          @default("AUD")
+  jobType         JobType?
+  experienceLevel ExperienceLevel?
+  skills          String[]        @default([])
+  technologies    String[]        @default([])
+  keywords        String[]        @default([])
+  isRemote        Boolean         @default(false)
+  visaSponsorship Boolean         @default(false)
+
+  // URL fields — ONLY populated from actual scraping, never AI-generated
+  source          String          // seek, indeed, jora, linkedin, etc.
+  sourceId        String?         // original ID from the job board
+  sourceUrl       String          // original URL from scraper (may expire)
+  canonicalUrl    String?         // validated, canonical URL
+  applyUrl        String          // the URL users click to apply
+
+  // Status & validation
+  status          JobStatus       @default(ACTIVE)
+  postedAt        DateTime?
+  expiresAt       DateTime?
+  lastValidatedAt DateTime?
+  validationError String?
+
+  // Metadata
+  recruiterName   String?
+  recruiterEmail  String?
+  companyWebsite  String?
+
+  sourceRef       String?         @unique // dedup key: source + sourceId
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+
+  company         Company?        @relation(fields: [companyId], references: [id])
+  jobSource       JobSource?      @relation(fields: [source], references: [name])
+  validations     JobValidation[]
+  applications    Application[]
+  healthChecks    JobHealthCheck[]
+  atsScores       ATSScore[]
+  bookmarks       Bookmark[]
+  notes           Note[]
+  recruiterContacts RecruiterContact[]
+
+  @@index([status])
+  @@index([source])
+  @@index([postedAt])
+  @@index([location])
+  @@index([isRemote])
+  @@index([lastValidatedAt])
+  @@index([companyName])
+  @@index([title])
+}
+
+model JobValidation {
+  id           String   @id @default(cuid())
+  jobId        String
+  checkedAt    DateTime @default(now())
+  httpStatus   Int?
+  isAccessible Boolean  @default(false)
+  isExpired    Boolean  @default(false)
+  redirectUrl  String?
+  responseMs   Int?
+  error        String?
+
+  job Job @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@index([jobId])
+  @@index([checkedAt])
+}
+
+model JobHealthCheck {
+  id           String   @id @default(cuid())
+  jobId        String
+  checkedAt    DateTime @default(now())
+  status       JobStatus
+  responseTime Int?
+  httpStatus   Int?
+  error        String?
+
+  job Job @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@index([jobId])
+  @@index([checkedAt])
+}
+
+// ============================================================
+// APPLICATION TRACKING
+// ============================================================
+
+model Application {
+  id          String            @id @default(cuid())
+  userId      String
+  jobId       String
+  resumeId    String?
+  coverLetterId String?
+  status      ApplicationStatus @default(DRAFT)
+  appliedAt   DateTime?
+  notes       String?
+  salary      String?
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+
+  user        User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  job         Job          @relation(fields: [jobId], references: [id])
+  resume      Resume?      @relation(fields: [resumeId], references: [id])
+  coverLetter CoverLetter? @relation(fields: [coverLetterId], references: [id])
+  interviews  Interview[]
+
+  @@unique([userId, jobId])
+  @@index([userId])
+  @@index([status])
+  @@index([appliedAt])
+}
+
+model CoverLetter {
+  id          String   @id @default(cuid())
+  userId      String
+  jobId       String?
+  title       String?
+  content     String
+  aiGenerated Boolean  @default(false)
+  tone        String?  // professional, friendly, confident
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  applications Application[]
+
+  @@index([userId])
+}
+
+// ============================================================
+// RECRUITER CRM
+// ============================================================
+
+model RecruiterContact {
+  id             String        @id @default(cuid())
+  userId         String
+  jobId          String?
+  companyId      String?
+  name           String
+  email          String?
+  phone          String?
+  linkedinUrl    String?
+  title          String?
+  outreachStatus OutreachStatus @default(PENDING)
+  lastContactedAt DateTime?
+  notes          String?
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  user    User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  job     Job?     @relation(fields: [jobId], references: [id])
+  company Company? @relation(fields: [companyId], references: [id])
+
+  @@index([userId])
+  @@index([outreachStatus])
+}
+
+// ============================================================
+// AI SYSTEM
+// ============================================================
+
+model AIGeneration {
+  id          String   @id @default(cuid())
+  userId      String
+  type        String   // cover_letter, resume_optimize, ats_score, etc.
+  prompt      String
+  response    String
+  model       String   // claude-3-5-sonnet, gpt-4o, etc.
+  tokensUsed  Int?
+  latencyMs   Int?
+  cost        Float?
+  createdAt   DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([type])
+  @@index([createdAt])
+}
+
+model AIAgent {
+  id          String        @id @default(cuid())
+  userId      String
+  type        AIAgentType
+  name        String
+  status      AIAgentStatus @default(IDLE)
+  config      Json?
+  lastRunAt   DateTime?
+  runCount    Int           @default(0)
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([type])
+}
+
+model ATSScore {
+  id              String   @id @default(cuid())
+  resumeId        String
+  jobId           String
+  score           Float    // 0-100
+  missingKeywords String[] @default([])
+  matchedKeywords String[] @default([])
+  suggestions     String[] @default([])
+  analyzedAt      DateTime @default(now())
+
+  resume Resume @relation(fields: [resumeId], references: [id], onDelete: Cascade)
+  job    Job    @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@index([resumeId])
+  @@index([jobId])
+}
+
+// ============================================================
+// INTERVIEW TRACKING
+// ============================================================
+
+model Interview {
+  id            String          @id @default(cuid())
+  applicationId String
+  type          InterviewType   @default(VIDEO)
+  scheduledAt   DateTime?
+  duration      Int?            // minutes
+  location      String?
+  meetingUrl    String?
+  notes         String?
+  status        InterviewStatus @default(SCHEDULED)
+  feedback      String?
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime        @updatedAt
+
+  application Application @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+
+  @@index([applicationId])
+  @@index([scheduledAt])
+}
+
+// ============================================================
+// ENGAGEMENT & ACTIVITY
+// ============================================================
+
+model Notification {
+  id        String           @id @default(cuid())
+  userId    String
+  type      NotificationType
+  title     String
+  body      String
+  read      Boolean          @default(false)
+  actionUrl String?
+  createdAt DateTime         @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, read])
+  @@index([createdAt])
+}
+
+model Bookmark {
+  id        String   @id @default(cuid())
+  userId    String
+  jobId     String
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  job  Job  @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, jobId])
+  @@index([userId])
+}
+
+model Note {
+  id            String   @id @default(cuid())
+  userId        String
+  jobId         String?
+  applicationId String?
+  content       String
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  job  Job? @relation(fields: [jobId], references: [id])
+
+  @@index([userId])
+}
+
+model SearchHistory {
+  id           String   @id @default(cuid())
+  userId       String
+  query        String
+  filters      Json?
+  resultsCount Int      @default(0)
+  createdAt    DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([createdAt])
+}
+
+// ============================================================
+// BILLING
+// ============================================================
+
+model Subscription {
+  id                String             @id @default(cuid())
+  userId            String             @unique
+  plan              SubscriptionPlan   @default(FREE)
+  status            SubscriptionStatus @default(ACTIVE)
+  stripeCustomerId  String?
+  stripePriceId     String?
+  currentPeriodStart DateTime?
+  currentPeriodEnd  DateTime?
+  cancelAtPeriodEnd Boolean            @default(false)
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+// ============================================================
+// AUTOMATION & RULES
+// ============================================================
+
+model AutomationRule {
+  id        String   @id @default(cuid())
+  userId    String
+  name      String
+  trigger   Json     // { type: 'new_job_match', criteria: {...} }
+  action    Json     // { type: 'send_email' | 'auto_apply' | 'notify', config: {...} }
+  isActive  Boolean  @default(true)
+  runCount  Int      @default(0)
+  lastRunAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isActive])
+}
+
+// ============================================================
+// OBSERVABILITY
+// ============================================================
+
+model ActivityLog {
+  id         String   @id @default(cuid())
+  userId     String?
+  action     String
+  entityType String?
+  entityId   String?
+  metadata   Json?
+  ipAddress  String?
+  userAgent  String?
+  createdAt  DateTime @default(now())
+
+  user User? @relation(fields: [userId], references: [id])
+
+  @@index([userId])
+  @@index([action])
+  @@index([createdAt])
+}
+
+model ScrapingLog {
+  id           String   @id @default(cuid())
+  sourceId     String?
+  source       String
+  jobsFound    Int      @default(0)
+  jobsNew      Int      @default(0)
+  jobsUpdated  Int      @default(0)
+  jobsExpired  Int      @default(0)
+  errors       String[] @default([])
+  durationMs   Int?
+  createdAt    DateTime @default(now())
+
+  jobSource JobSource? @relation(fields: [sourceId], references: [id])
+
+  @@index([source])
+  @@index([createdAt])
+}

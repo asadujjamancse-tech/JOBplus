@@ -1,0 +1,139 @@
+# =============================================================================
+# JobPulse — Local Development Stack
+# =============================================================================
+# Services:
+#   app      — Next.js frontend + API (port 3000)
+#   postgres — PostgreSQL 16         (port 5432)
+#   redis    — Redis 7 Alpine        (port 6379)
+#   worker   — BullMQ worker process (no external port)
+#
+# Usage:
+#   docker compose up -d          # start all services
+#   docker compose logs -f app    # tail app logs
+#   docker compose down -v        # stop and remove volumes
+# =============================================================================
+
+version: '3.9'
+
+networks:
+  jobpulse-network:
+    driver: bridge
+
+volumes:
+  postgres-data:
+    driver: local
+  redis-data:
+    driver: local
+
+services:
+  # ---------------------------------------------------------------------------
+  # PostgreSQL 16
+  # ---------------------------------------------------------------------------
+  postgres:
+    image: postgres:16-alpine
+    container_name: jobpulse-postgres
+    restart: unless-stopped
+    networks:
+      - jobpulse-network
+    ports:
+      - '5432:5432'
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    env_file:
+      - .env.local
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-jobpulse}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-jobpulse_secret}
+      POSTGRES_DB: ${POSTGRES_DB:-jobpulse}
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U ${POSTGRES_USER:-jobpulse} -d ${POSTGRES_DB:-jobpulse}']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  # ---------------------------------------------------------------------------
+  # Redis 7 Alpine
+  # ---------------------------------------------------------------------------
+  redis:
+    image: redis:7-alpine
+    container_name: jobpulse-redis
+    restart: unless-stopped
+    networks:
+      - jobpulse-network
+    ports:
+      - '6379:6379'
+    volumes:
+      - redis-data:/data
+    command: ['redis-server', '--appendonly', 'yes', '--maxmemory', '256mb', '--maxmemory-policy', 'allkeys-lru']
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+
+  # ---------------------------------------------------------------------------
+  # Next.js Application
+  # ---------------------------------------------------------------------------
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runner
+    container_name: jobpulse-app
+    restart: unless-stopped
+    networks:
+      - jobpulse-network
+    ports:
+      - '3000:3000'
+    env_file:
+      - .env.local
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://${POSTGRES_USER:-jobpulse}:${POSTGRES_PASSWORD:-jobpulse_secret}@postgres:5432/${POSTGRES_DB:-jobpulse}
+      REDIS_URL: redis://redis:6379
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://localhost:3000/api/health || exit 1']
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+  # ---------------------------------------------------------------------------
+  # BullMQ Worker Process
+  # Runs all workers (scraping, validation, dead-link) in a single Node process.
+  # In production, scale this service horizontally with docker compose --scale.
+  # ---------------------------------------------------------------------------
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: builder
+    container_name: jobpulse-worker
+    restart: unless-stopped
+    networks:
+      - jobpulse-network
+    env_file:
+      - .env.local
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://${POSTGRES_USER:-jobpulse}:${POSTGRES_PASSWORD:-jobpulse_secret}@postgres:5432/${POSTGRES_DB:-jobpulse}
+      REDIS_URL: redis://redis:6379
+    # Runs the worker entrypoint — create src/worker.ts as the entry script
+    command: ['node', '--loader', 'tsx/esm', 'src/worker.ts']
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+          cpus: '1.0'

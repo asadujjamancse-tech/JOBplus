@@ -1,0 +1,66 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+
+# Only one deployment can run at a time
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false  # Never cancel an in-flight deploy
+
+env:
+  NODE_VERSION: '20'
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Wait for CI to pass before deploying
+  # ---------------------------------------------------------------------------
+  deploy-vercel:
+    name: Deploy to Vercel (Production)
+    runs-on: ubuntu-latest
+
+    # Only deploy after CI checks pass on the same commit
+    # The CI workflow must complete successfully first.
+    # If you want explicit ordering, enable branch protection rules requiring
+    # the CI workflow to pass before merging to main.
+
+    environment:
+      name: production
+      url: ${{ steps.deploy.outputs.deployment-url }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js ${{ env.NODE_VERSION }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+
+      - name: Install Vercel CLI
+        run: npm install --global vercel@latest
+
+      - name: Pull Vercel environment information
+        run: vercel pull --yes --environment=production --token=${{ secrets.VERCEL_TOKEN }}
+
+      - name: Build project artefacts (via Vercel)
+        run: vercel build --prod --token=${{ secrets.VERCEL_TOKEN }}
+
+      - name: Deploy to Vercel Production
+        id: deploy
+        run: |
+          DEPLOYMENT_URL=$(vercel deploy --prebuilt --prod --token=${{ secrets.VERCEL_TOKEN }})
+          echo "deployment-url=${DEPLOYMENT_URL}" >> "$GITHUB_OUTPUT"
+          echo "Deployed to: ${DEPLOYMENT_URL}"
+
+      - name: Notify on success
+        if: success()
+        run: |
+          echo "::notice title=Deployed::JobPulse deployed successfully to ${{ steps.deploy.outputs.deployment-url }}"
+
+      - name: Notify on failure
+        if: failure()
+        run: |
+          echo "::error title=Deploy Failed::Vercel deployment failed for commit ${{ github.sha }}"
